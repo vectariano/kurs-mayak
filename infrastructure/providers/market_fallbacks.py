@@ -67,11 +67,19 @@ def _alternate_rate(
 
 class MarketFallbackQuoteProvider:
     def __init__(
-        self, client: httpx.AsyncClient, twelvedata_api_key: str | None, clock: Clock
+        self,
+        client: httpx.AsyncClient,
+        twelvedata_api_key: str | None,
+        clock: Clock,
+        *,
+        bitstamp_url: str = BITSTAMP_URL,
+        twelvedata_url: str = TWELVEDATA_URL,
     ) -> None:
         self._client = client
         self._twelvedata_api_key = (twelvedata_api_key or "").strip()
         self._clock = clock
+        self._bitstamp_url = bitstamp_url
+        self._twelvedata_url = twelvedata_url
 
     async def _get_json(
         self,
@@ -88,7 +96,7 @@ class MarketFallbackQuoteProvider:
             return None
 
     async def _bitstamp(self, needed: bool) -> dict[str, Rate]:
-        payload = await self._get_json(BITSTAMP_URL) if needed else None
+        payload = await self._get_json(self._bitstamp_url) if needed else None
         if not isinstance(payload, list):
             return {}
         markets: dict[str, Rate] = {}
@@ -108,7 +116,7 @@ class MarketFallbackQuoteProvider:
         if not needed or not self._twelvedata_api_key:
             return None
         payload = await self._get_json(
-            TWELVEDATA_URL,
+            self._twelvedata_url,
             params={"symbol": "USD/RUB"},
             headers={"Authorization": f"apikey {self._twelvedata_api_key}"},
         )

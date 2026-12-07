@@ -63,8 +63,22 @@ python -m pytest -q
 
 The tests validate domain contracts, SQL generation and catalogue seed idempotency with mocked sessions. For end-to-end database verification, apply migrations to a disposable PostgreSQL database and perform insert/select tests against PostgreSQL 18.
 
-## Monitoring (OPS-01)
+## Monitoring (OPS-01 / NF_Avail_1)
 
-The bot exposes internal endpoints on 127.0.0.1:8080 by default.
-Set OPS_HOST and OPS_PORT to change the bind address in a private deployment.
+The bot exposes internal endpoints on `127.0.0.1:8080` by default.
+Set `OPS_HOST` and `OPS_PORT` to change the bind address in a private deployment.
 Keep these endpoints off the public network.
+
+To measure monthly availability (`>= 99%`, `mayak:availability:ratio_30d`) excluding Telegram and external quote-provider outages (`mayak_ready` depends only on PostgreSQL), run Prometheus with >= 35 days retention:
+
+```sh
+prometheus --config.file=monitoring/prometheus.yml --storage.tsdb.retention.time=35d
+```
+
+Optional DB pool tuning environment variables: `DB_POOL_SIZE` (default `20`), `DB_MAX_OVERFLOW` (default `30`).
+
+### NFR acceptance & load verification (QA-04)
+
+```sh
+QA03_REQUIRE_POSTGRES=1 .venv/bin/python -m pytest -q tests/test_qa04.py
+```

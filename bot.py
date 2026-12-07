@@ -1,14 +1,17 @@
 import asyncio
+from contextvars import ContextVar
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, time as dt_time
 from os import environ
+from time import monotonic
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
+from aiogram.types import Update
 from aiohttp import web
 from sqlalchemy import text
 import httpx
@@ -17,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from alert_evaluator import ThresholdAlertEvaluator
 from alerts import AlertManagementService
 from application import Adapters, UtcClock, build_application
-from contracts import DialogSession
+from contracts import AppError, DialogSession
 from dynamics import HourlyDynamicsService
 from infrastructure.db.pair_catalog import list_enabled_pairs, list_pairs_by_id
 from infrastructure.db.session_repository import PostgresSessionRepository
@@ -85,6 +88,33 @@ class IntervalScheduler(Scheduler):
         await asyncio.sleep(self._interval_seconds)
 
 
+_current_operation: ContextVar[str | None] = ContextVar("bot_operation", default=None)
+
+
+def _classify_update_operation(event: object) -> str | None:
+    if not isinstance(event, Update):
+        return None
+    if event.message is not None and event.message.text:
+        text = event.message.text.strip()
+        if text.startswith(("/start", "/cancel")):
+            return "telegram_menu"
+    if event.callback_query is not None and event.callback_query.data:
+        route, _, _ = event.callback_query.data.rpartition(":")
+        if route == "n:home":
+            return "telegram_menu"
+        if route == "a:list" or route.startswith("a:page:"):
+            return "telegram_alerts_list"
+        if (
+            route == "m:alerts"
+            or route in ("a:new", "a:ge", "a:le")
+            or route.startswith(("a:view:", "a:on:", "a:off:", "a:del:"))
+        ):
+            return "telegram_alerts_settings"
+        if route == "r:refresh":
+            return "telegram_rate"
+    return None
+
+
 def parse_update_time_utc(raw: str | None) -> dt_time:
     """Parse CURRENCYAPI_UPDATE_UTC ('HH:MM' or 'HH:MM:SS') into aware UTC time."""
     if raw is None or not raw.strip():
@@ -144,6 +174,7 @@ def create_dispatcher(
         if dynamics_service is not None and session.state == DYNAMICS:
             return period_screen(session)
         if rate_service is not None and session.state in RATE_TITLES:
+            _current_operation.set("telegram_rate")
             return await render_rate_for_session(
                 session, rate_service, include_conversion=conversion_service is not None
             )
@@ -153,8 +184,33 @@ def create_dispatcher(
     if monitoring is not None:
         @dispatcher.update.outer_middleware()
         async def monitor_update(handler, event, data):
-            async with monitoring.operation("telegram_update"):
-                return await handler(event, data)
+            op_token = _current_operation.set(_classify_update_operation(event))
+            started = monotonic()
+            result = "success"
+            is_internal = False
+            try:
+                async with monitoring.operation("telegram_update"):
+                    return await handler(event, data)
+            except AppError:
+                result = "error"
+                raise
+            except asyncio.CancelledError:
+                result = "cancelled"
+                raise
+            except Exception:
+                result = "error"
+                is_internal = True
+                raise
+            finally:
+                category = _current_operation.get()
+                if category is not None:
+                    monitoring.record_operation(
+                        category,
+                        monotonic() - started,
+                        result=result,
+                        internal_error=is_internal,
+                    )
+                _current_operation.reset(op_token)
     if rate_service is not None and conversion_service is not None:
         dispatcher.include_router(
             create_conversion_router(open_dialog, rate_service, conversion_service)
@@ -182,7 +238,13 @@ async def main() -> None:
     currencyapi_base_url = environ.get("CURRENCYAPI_BASE_URL", DEFAULT_BASE_URL)
     update_time_utc = parse_update_time_utc(environ.get("CURRENCYAPI_UPDATE_UTC"))
 
-    engine = create_async_engine(database_url)
+    pool_size = int(environ.get("DB_POOL_SIZE", "20"))
+    max_overflow = int(environ.get("DB_MAX_OVERFLOW", "30"))
+    engine = create_async_engine(
+        database_url,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+    )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     http_client = httpx.AsyncClient(timeout=15.0)
     clock = UtcClock()
@@ -236,12 +298,17 @@ async def main() -> None:
             clock,
             include_crypto=True,
         )
-        currencyapi = ObservedQuoteProvider(CurrencyApiQuoteProvider(
-            http_client,
-            currencyapi_key,
-            clock,
-            base_url=currencyapi_base_url,
-        ), monitoring, source="currencyapi")
+        currencyapi = ObservedQuoteProvider(
+            CurrencyApiQuoteProvider(
+                http_client,
+                currencyapi_key,
+                clock,
+                base_url=currencyapi_base_url,
+            ),
+            monitoring,
+            source="currencyapi",
+            observe_age=False,
+        )
 
         async with Bot(token) as bot:
 

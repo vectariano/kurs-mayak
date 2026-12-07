@@ -17,7 +17,7 @@ from contracts import AppError
 
 correlation_id: ContextVar[UUID | None] = ContextVar("correlation_id", default=None)
 _LOG = logging.getLogger("kurs_mayak.ops")
-_BUCKETS = (0.1, 0.5, 1.0, 1.5, 3.0, 10.0)
+_BUCKETS = (0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 10.0)
 _QUEUE_STATES = ("pending", "retry", "sending", "unknown", "failed")
 
 
@@ -56,6 +56,7 @@ class Monitoring:
         self._check_database = check_database
         self._read_outbox = read_outbox
         self._requests: Counter[tuple[str, str]] = Counter()
+        self._internal_errors: Counter[str] = Counter()
         self._duration_sum: Counter[str] = Counter()
         self._duration_buckets: Counter[tuple[str, float]] = Counter()
         self._dependency_up: dict[str, bool] = {}
@@ -90,11 +91,12 @@ class Monitoring:
             raise
         finally:
             elapsed = monotonic() - started
-            self._requests[name, result] += 1
-            self._duration_sum[name] += elapsed
-            for boundary in _BUCKETS:
-                if elapsed <= boundary:
-                    self._duration_buckets[name, boundary] += 1
+            self.record_operation(
+                name,
+                elapsed,
+                result=result,
+                internal_error=(result == "error" and code == "InternalError"),
+            )
             if dependency is not None and result != "cancelled":
                 self._dependency_up[dependency] = result == "success"
                 if result == "error":
@@ -111,6 +113,23 @@ class Monitoring:
                 fields["alert_id"] = str(alert_id)
             _LOG.info("", extra=fields)
             correlation_id.reset(context_token)
+
+    def record_operation(
+        self,
+        name: str,
+        elapsed: float,
+        *,
+        result: str = "success",
+        internal_error: bool = False,
+    ) -> None:
+        """Record request count, duration histogram buckets and internal errors."""
+        self._requests[name, result] += 1
+        if internal_error:
+            self._internal_errors[name] += 1
+        self._duration_sum[name] += elapsed
+        for boundary in _BUCKETS:
+            if elapsed <= boundary:
+                self._duration_buckets[name, boundary] += 1
 
     def quote_observed(self, quoted_at: datetime) -> None:
         self._quote_timestamp = quoted_at.timestamp()
@@ -151,6 +170,12 @@ class Monitoring:
             f'mayak_operation_total{{operation="{operation}",result="{result}"}} {count}'
             for (operation, result), count in sorted(self._requests.items())
         )
+        lines.append("# TYPE mayak_internal_errors_total counter")
+        for operation in sorted(set(self._duration_sum) | set(self._internal_errors)):
+            lines.append(
+                f'mayak_internal_errors_total{{operation="{operation}"}} '
+                f'{self._internal_errors[operation]}'
+            )
         lines.append("# TYPE mayak_operation_seconds histogram")
         for operation, duration in sorted(self._duration_sum.items()):
             count = sum(value for (name, _), value in self._requests.items() if name == operation)

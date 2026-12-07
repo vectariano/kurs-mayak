@@ -6,11 +6,29 @@ groups:
           (up{job="kurs-mayak"} * on (job, instance) mayak_ready)
           or on (job, instance) (up{job="kurs-mayak"} * 0)
 
+      - record: mayak:availability:ratio_30d
+        expr: avg_over_time(mayak:available[30d])
+
+      - record: mayak:availability:ratio_1h
+        expr: avg_over_time(mayak:available[1h])
+
       - alert: MayakUnavailable
         expr: mayak:available == 0
         for: 1m
         labels:
           severity: critical
+
+      - alert: MayakMonthlyAvailabilityBelow99
+        expr: mayak:availability:ratio_30d < 0.99
+        for: 5m
+        labels:
+          severity: critical
+
+      - alert: MayakAvailabilityBudgetBurn
+        expr: mayak:availability:ratio_1h < 0.99
+        for: 5m
+        labels:
+          severity: warning
 
       - alert: MayakScrapeTargetMissing
         expr: absent(up{job="kurs-mayak"})
@@ -27,11 +45,31 @@ groups:
       - alert: MayakSlowUpdates
         expr: |
           histogram_quantile(0.95, sum by (le, instance) (
-            rate(mayak_operation_seconds_bucket{job="kurs-mayak",operation="telegram_update"}[5m])
+            rate(mayak_operation_seconds_bucket{job="kurs-mayak",operation=~"telegram_update|telegram_rate"}[5m])
           )) > 3
         for: 5m
         labels:
           severity: warning
+
+      - alert: MayakSlowMenuAndAlerts
+        expr: |
+          histogram_quantile(0.95, sum by (le, instance) (
+            rate(mayak_operation_seconds_bucket{job="kurs-mayak",operation=~"telegram_menu|telegram_alerts_list|telegram_alerts_settings"}[5m])
+          )) > 1
+        for: 5m
+        labels:
+          severity: warning
+
+      - alert: MayakHighInternalErrorRate
+        expr: |
+          (
+            sum by (instance) (rate(mayak_internal_errors_total{job="kurs-mayak",operation="telegram_update"}[5m]))
+            /
+            clamp_min(sum by (instance) (rate(mayak_operation_total{job="kurs-mayak",operation="telegram_update"}[5m])), 0.001)
+          ) > 0.01
+        for: 2m
+        labels:
+          severity: critical
 
       - alert: MayakStaleQuote
         expr: mayak_quote_age_seconds{job="kurs-mayak"} > 300
