@@ -1,3 +1,5 @@
+# Run Prometheus with at least 35 days of TSDB retention to evaluate 30d/monthly availability (NF_Avail_1):
+#   prometheus --config.file=monitoring/prometheus.yml --storage.tsdb.retention.time=35d
 global:
   scrape_interval: 15s
   evaluation_interval: 15s

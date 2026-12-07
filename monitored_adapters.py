@@ -2,19 +2,28 @@
 
 from collections.abc import Sequence
 from datetime import datetime
+from uuid import UUID
 
-from contracts import AssetPair, Quote
+from contracts import AppError, AssetPair, Quote
 from monitoring import Monitoring
 from ports import HistoryProvider, QuoteProvider, Scheduler
 
 
 class ObservedQuoteProvider:
     def __init__(
-        self, provider: QuoteProvider, monitoring: Monitoring, *, source: str = "quote_provider"
+        self,
+        provider: QuoteProvider,
+        monitoring: Monitoring,
+        *,
+        source: str = "quote_provider",
+        observe_age: bool = True,
     ) -> None:
         self._provider = provider
         self._monitoring = monitoring
         self._source = source
+        self._observe_age = observe_age
+        if callable(getattr(provider, "get_results", None)):
+            self.get_results = self._get_results
 
     async def get_batch(self, pairs: Sequence[AssetPair]) -> Sequence[Quote]:
         pair_id = pairs[0].id if len(pairs) == 1 else None
@@ -22,9 +31,21 @@ class ObservedQuoteProvider:
             f"{self._source}_get_batch", dependency=self._source, pair_id=pair_id
         ):
             quotes = await self._provider.get_batch(pairs)
-            if quotes:
+            if quotes and self._observe_age:
                 self._monitoring.quote_observed(min(q.quoted_at for q in quotes))
             return quotes
+
+    async def _get_results(self, pairs: Sequence[AssetPair]) -> dict[UUID, Quote | AppError]:
+        results_loader = getattr(self._provider, "get_results")
+        pair_id = pairs[0].id if len(pairs) == 1 else None
+        async with self._monitoring.operation(
+            f"{self._source}_get_results", dependency=self._source, pair_id=pair_id
+        ):
+            results: dict[UUID, Quote | AppError] = await results_loader(pairs)
+            quotes = [value for value in results.values() if isinstance(value, Quote)]
+            if quotes and self._observe_age:
+                self._monitoring.quote_observed(min(q.quoted_at for q in quotes))
+            return results
 
 
 class ObservedHistoryProvider:
