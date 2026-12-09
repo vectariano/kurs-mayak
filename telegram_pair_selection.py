@@ -36,6 +36,12 @@ QUOTE = "pair:quote"
 FIXED_KINDS = {"rate": "fiat", "crypto": "crypto"}
 KIND_NAMES = {"fiat": "Валюты", "crypto": "Криптовалюта"}
 PAIR_KIND_NAMES = {"fiat": "Валютная", "crypto": "Криптовалютная"}
+CRYPTO_NAMES = {"BTC": "Bitcoin (BTC)", "ETH": "Ethereum (ETH)"}
+CRYPTO_ALIASES = {
+    alias: code
+    for code, label in CRYPTO_NAMES.items()
+    for alias in (code.lower(), label.lower(), label.split(" (", 1)[0].lower())
+}
 NEW_ALERT = "a:new"
 
 SAME_ASSETS = "Нельзя выбрать одинаковые валюты. Выберите другую валюту."
@@ -76,14 +82,23 @@ def selection_screen(
     elif session.state == BASE:
         title = "Выберите базовый актив"
         codes = sorted({pair.base_code for pair in available})
-        buttons = [(code, f"b:{code}") for code in codes]
+        labels = CRYPTO_NAMES if session.payload.get("kind") == "crypto" else {}
+        buttons = [(labels.get(code, code), f"b:{code}") for code in codes]
     elif session.state == QUOTE:
         title = "Выберите котируемую валюту"
-        codes = sorted({
-            pair.quote_code
-            for pair in available
-            if pair.base_code == session.payload.get("base_code")
-        })
+        base_code = session.payload.get("base_code")
+        if session.payload.get("kind") == "fiat":
+            codes = sorted({
+                code
+                for pair in available
+                for code in (pair.base_code, pair.quote_code)
+            })
+        else:
+            codes = sorted({
+                pair.quote_code
+                for pair in available
+                if pair.base_code == base_code
+            })
         buttons = [(code, f"q:{code}") for code in codes]
     else:
         title = (
@@ -292,5 +307,53 @@ def create_pair_selection_router(
         title, markup = rendered_screen
         await query.answer()
         await message.edit_text(title, reply_markup=markup)
+
+    @router.message(F.chat.type == ChatType.PRIVATE)
+    async def text_crypto_selection(message: Message) -> None:
+        if message.from_user is None or (message.text and message.text.startswith("/")):
+            raise SkipHandler
+
+        raw = (message.text or "").strip().lower()
+        matched_code = CRYPTO_ALIASES.get(raw)
+        saved: DialogSession | None = None
+        pairs: Sequence[AssetPair] = ()
+
+        try:
+            async with open_dialog(
+                message.from_user.id,
+                message.chat.id,
+                False,
+            ) as (user_id, sessions):
+                current = await sessions.get(user_id) if user_id is not None else None
+                if (
+                    current is None
+                    or current.state != BASE
+                    or current.payload.get("kind") != "crypto"
+                ):
+                    raise SkipHandler
+
+                pairs = await load_pairs()
+                available = [pair for pair in pairs if pair.kind == "crypto"]
+                supported_codes = {pair.base_code for pair in available}
+                code = matched_code or (raw.upper() if raw else "")
+                if code not in supported_codes:
+                    title, markup = selection_screen(current, pairs)
+                    await message.answer(
+                        f"Криптовалюта не поддерживается\n\n{title}",
+                        reply_markup=markup,
+                    )
+                    return
+
+                updated = advance_selection(current, f"b:{code}", pairs)
+                saved = await sessions.save(
+                    updated,
+                    expected_version=current.version,
+                )
+        except AppError as error:
+            await message.answer(error.user_message)
+            return
+
+        title, markup = selection_screen(saved, pairs)
+        await message.answer(title, reply_markup=markup)
 
     return router

@@ -149,9 +149,9 @@ def create_conversion_router(
         await query.answer()
         await message.edit_text(title, reply_markup=keyboard)
 
-    @router.message(F.chat.type == ChatType.PRIVATE, F.text, ~F.text.startswith("/"))
+    @router.message(F.chat.type == ChatType.PRIVATE)
     async def enter_amount(message: Message) -> None:
-        if message.from_user is None:
+        if message.from_user is None or (message.text and message.text.startswith("/")):
             raise SkipHandler
         actor_id, chat_id = message.from_user.id, message.chat.id
         async with open_dialog(actor_id, chat_id, False) as (user_id, sessions):

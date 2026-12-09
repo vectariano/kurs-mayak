@@ -31,7 +31,7 @@ from infrastructure.providers.market_fallbacks import MarketFallbackQuoteProvide
 from jobs import AlertChecker, QuoteCollector
 from market import DEFAULT_UPDATE_TIME_UTC, FiatCacheSyncWorker, FiatHistorySyncWorker, build_market
 from monitoring import Monitoring, configure_logging
-from monitored_adapters import ObservedQuoteProvider
+from monitored_adapters import ObservedHistoryProvider, ObservedQuoteProvider
 from ports import IdGenerator, Scheduler, SessionRepository
 from services import ConversionService, DynamicsService, RateService
 from telegram_alerts import ALERTS, alert_setup_screen, create_alert_router
@@ -57,16 +57,30 @@ class CompositeWorker:
         self._scheduler = scheduler
         self._workers = tuple(workers)
 
+    async def _run_isolated(self, method: str, worker: _SyncWorker) -> bool:
+        try:
+            return await getattr(worker, method)()
+        except Exception:
+            logging.getLogger("kurs_mayak.ops").error(
+                "",
+                extra={
+                    "correlation_id": str(uuid4()),
+                    "operation": f"worker.{type(worker).__name__}.{method}",
+                    "code": "InternalError",
+                },
+            )
+            return False
+
     async def sync_on_startup(self) -> bool:
         synced = False
         for worker in self._workers:
-            synced = await worker.sync_on_startup() or synced
+            synced = await self._run_isolated("sync_on_startup", worker) or synced
         return synced
 
     async def step(self) -> bool:
         synced = False
         for worker in self._workers:
-            synced = await worker.step() or synced
+            synced = await self._run_isolated("step", worker) or synced
         return synced
 
     async def run_forever(self) -> None:
@@ -234,7 +248,7 @@ async def main() -> None:
     configure_logging()
     token = environ["BOT_TOKEN"]
     database_url = environ["DATABASE_URL"]
-    currencyapi_key = environ["CURRENCYAPI_KEY"]
+    currencyapi_key = environ.get("CURRENCYAPI_KEY", "").strip()
     currencyapi_base_url = environ.get("CURRENCYAPI_BASE_URL", DEFAULT_BASE_URL)
     update_time_utc = parse_update_time_utc(environ.get("CURRENCYAPI_UPDATE_UTC"))
 
@@ -278,6 +292,7 @@ async def main() -> None:
     monitoring = Monitoring(check_database, read_outbox)
     runner = web.AppRunner(monitoring.web_app(), access_log=None)
     worker_task: asyncio.Task[None] | None = None
+    history_task: asyncio.Task[None] | None = None
     try:
         async with monitoring.operation("bot_startup"):
             await runner.setup()
@@ -298,16 +313,20 @@ async def main() -> None:
             clock,
             include_crypto=True,
         )
-        currencyapi = ObservedQuoteProvider(
-            CurrencyApiQuoteProvider(
-                http_client,
-                currencyapi_key,
-                clock,
-                base_url=currencyapi_base_url,
-            ),
-            monitoring,
-            source="currencyapi",
-            observe_age=False,
+        currencyapi = (
+            ObservedQuoteProvider(
+                CurrencyApiQuoteProvider(
+                    http_client,
+                    currencyapi_key,
+                    clock,
+                    base_url=currencyapi_base_url,
+                ),
+                monitoring,
+                source="currencyapi",
+                observe_age=False,
+            )
+            if currencyapi_key
+            else None
         )
 
         async with Bot(token) as bot:
@@ -332,21 +351,19 @@ async def main() -> None:
                 build_worker=lambda _services, deps: CompositeWorker(
                     deps.scheduler,
                     [
-                        FiatCacheSyncWorker(
-                            currencyapi,
-                            deps.open_uow,
-                            deps.clock,
-                            deps.scheduler,
-                            load_pairs,
-                            update_time_utc=update_time_utc,
-                        ),
-                        FiatHistorySyncWorker(
-                            deps.history_provider,
-                            deps.open_uow,
-                            deps.clock,
-                            deps.scheduler,
-                            load_pairs,
-                            include_crypto=True,
+                        *(
+                            [
+                                FiatCacheSyncWorker(
+                                    currencyapi,
+                                    deps.open_uow,
+                                    deps.clock,
+                                    deps.scheduler,
+                                    load_pairs,
+                                    update_time_utc=update_time_utc,
+                                )
+                            ]
+                            if currencyapi is not None
+                            else []
                         ),
                         QuoteCollector(
                             deps.quote_provider,
@@ -365,6 +382,19 @@ async def main() -> None:
                     ],
                 ),
                 monitoring=monitoring,
+            )
+            history_worker = CompositeWorker(
+                IntervalScheduler(30.0),
+                [
+                    FiatHistorySyncWorker(
+                        ObservedHistoryProvider(history_provider, monitoring),
+                        adapters.open_uow,
+                        adapters.clock,
+                        adapters.scheduler,
+                        load_pairs,
+                        include_crypto=True,
+                    )
+                ],
             )
             @bot.session.middleware()
             async def monitor_telegram(make_request, bot, method):
@@ -389,15 +419,17 @@ async def main() -> None:
             async with asyncio.TaskGroup() as tasks:
                 delivery_task = tasks.create_task(delivery.run_forever())
                 worker_task = asyncio.create_task(app.worker.run_forever())
+                history_task = asyncio.create_task(history_worker.run_forever())
                 try:
                     await app.bot.start_polling(bot, close_bot_session=False)
                 finally:
                     delivery_task.cancel()
     finally:
-        if worker_task is not None:
-            worker_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker_task
+        for bg_task in (worker_task, history_task):
+            if bg_task is not None:
+                bg_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await bg_task
         await runner.cleanup()
         await http_client.aclose()
         await engine.dispose()

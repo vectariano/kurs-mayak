@@ -43,6 +43,7 @@ async def test_get_filters_by_user_id_and_alert_id() -> None:
 @pytest.mark.asyncio
 async def test_save_new_inserts_with_version_one() -> None:
     session = AsyncMock()
+    session.add = MagicMock()
     session.scalar = AsyncMock(return_value=None)  # не существует
     repo = PostgresAlertRepository(session)
     saved = await repo.save(make_alert(), expected_version=None)

@@ -140,11 +140,11 @@ class RateBotScenario:
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("95.5000", "95.5"),
+        ("95.5000", "95,5"),
         ("100.00000", "100"),
-        ("0.01047", "0.0105"),
-        ("95.12344", "95.1234"),
-        ("0.00001", "0.00001"),
+        ("0.01047", "0,0105"),
+        ("95.12344", "95,1234"),
+        ("0.00001", "0,00001"),
     ],
 )
 def test_format_rate_value_trims_decimal_up_to_4_decimals(raw: str, expected: str) -> None:
@@ -182,7 +182,7 @@ async def test_pair_selection_shows_rate_timestamp_and_refresh_button(
 
     edited = next(c for c in calls if isinstance(c, EditMessageText))
     assert edited.text.startswith(f"{RATE_TITLES[section]}\n{base}/{quote}\n")
-    assert f"1 {base} = 95.5 {quote}" in edited.text
+    assert f"1 {base} = 95,5 {quote}" in edited.text
     assert f"Источник: {source}" in edited.text
     assert "30.11.2026 14:55 UTC" in edited.text
     buttons = [row[0] for row in edited.reply_markup.inline_keyboard]
@@ -192,7 +192,7 @@ async def test_pair_selection_shows_rate_timestamp_and_refresh_button(
 
     refresh_calls = await scenario.click("r:refresh")
     refreshed = next(c for c in refresh_calls if isinstance(c, EditMessageText))
-    assert f"1 {base} = 96.1235 {quote}" in refreshed.text
+    assert f"1 {base} = 96,1235 {quote}" in refreshed.text
     assert "30.11.2026 14:57 UTC" in refreshed.text
     assert service.calls == [pair_id]
     assert service.refreshes == [pair_id]
@@ -232,7 +232,7 @@ async def test_unavailable_rate_shows_error_message_and_allows_retry() -> None:
 
     retry_calls = await scenario.click("r:refresh")
     retried = next(c for c in retry_calls if isinstance(c, EditMessageText))
-    assert "1 EUR = 101.25 RUB" in retried.text
+    assert "1 EUR = 101,25 RUB" in retried.text
 
 
 @pytest.mark.asyncio
@@ -305,7 +305,7 @@ async def test_bot_create_dispatcher_wires_rate_selection_and_refresh(monkeypatc
     await scenario.click("m:rate")
     await scenario.click("b:USD")
     selected = await scenario.click("q:RUB")
-    assert "1 USD = 95.5 RUB" in next(c for c in selected if isinstance(c, EditMessageText)).text
+    assert "1 USD = 95,5 RUB" in next(c for c in selected if isinstance(c, EditMessageText)).text
 
     refreshed = await scenario.click("r:refresh")
-    assert "1 USD = 95.75 RUB" in next(c for c in refreshed if isinstance(c, EditMessageText)).text
+    assert "1 USD = 95,75 RUB" in next(c for c in refreshed if isinstance(c, EditMessageText)).text

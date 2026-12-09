@@ -326,10 +326,12 @@ class FiatHistoryProvider(HistoryProvider):
             *,
             market_symbol: str = "eurusd",
     ) -> list[tuple[datetime, Decimal]]:
-        url = (
-            self._bitstamp_url if market_symbol == "eurusd"
-            else f"https://www.bitstamp.net/api/v2/ohlc/{market_symbol}/"
-        )
+        if market_symbol == "eurusd":
+            url = self._bitstamp_url
+        elif "/eurusd/" in self._bitstamp_url:
+            url = self._bitstamp_url.replace("/eurusd/", f"/{market_symbol}/")
+        else:
+            url = f"https://www.bitstamp.net/api/v2/ohlc/{market_symbol}/"
         params = {
             "step": "3600",
             "exclude_current_candle": "true",

@@ -37,7 +37,7 @@ NAVIGATION = [("Назад", BACK), ("Главное меню", HOME)]
 PAGE_SIZE = 6
 
 
-def alert_setup_screen(session: DialogSession) -> Screen:
+def alert_setup_screen(session: DialogSession, *, notice: str = "") -> Screen:
     if "pair_id" not in session.payload:
         buttons = [("Создать уведомление", NEW_ALERT), ("Мои уведомления", "a:list")]
         return TITLE, versioned_keyboard([*buttons, *NAVIGATION], session.version)
@@ -52,6 +52,8 @@ def alert_setup_screen(session: DialogSession) -> Screen:
     else:
         text += "\n\nВыберите условие срабатывания"
         buttons = [("≥ Достиг или превысил", "a:ge"), ("≤ Достиг или опустился ниже", "a:le")]
+    if notice:
+        text += f"\n\n{notice}"
     return text, versioned_keyboard([*buttons, *NAVIGATION], session.version)
 
 
@@ -160,10 +162,11 @@ def create_alert_router(open_dialog: OpenAlertDialog) -> Router:
         await query.answer()
         await message.edit_text(title, reply_markup=keyboard)
 
-    @router.message(F.chat.type == ChatType.PRIVATE, ~F.text.startswith("/"))
+    @router.message(F.chat.type == ChatType.PRIVATE)
     async def enter_threshold(message: Message) -> None:
-        if message.from_user is None:
+        if message.from_user is None or (message.text and message.text.startswith("/")):
             raise SkipHandler
+        current: DialogSession | None = None
         try:
             async with open_dialog(message.from_user.id, message.chat.id) as (actor, sessions, alerts, pairs):
                 current = await sessions.get(actor) if actor is not None else None
@@ -185,7 +188,11 @@ def create_alert_router(open_dialog: OpenAlertDialog) -> Router:
                     saved, rows, pairs, "Уведомление создано."
                 )
         except AppError as error:
-            await message.answer(error.user_message)
+            if current is not None and current.state == THRESHOLD:
+                title, keyboard = alert_setup_screen(current, notice=error.user_message)
+                await message.answer(title, reply_markup=keyboard)
+            else:
+                await message.answer(error.user_message)
             return
 
         await message.answer(title, reply_markup=keyboard)
