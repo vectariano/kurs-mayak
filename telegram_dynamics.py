@@ -80,13 +80,13 @@ def _format_decimal(
     sign = "-" if value < 0 else ("+" if signed else "")
     abs_value = abs(value)
     if abs_value < MIN_DISPLAY_THRESHOLD:
-        return f"{sign}Менее 0.00000001"
+        return f"{sign}Менее 0,00000001"
     scale = _single_value_scale(abs_value) if decimals is None else decimals
     rounded = abs_value.quantize(Decimal(1).scaleb(-scale), rounding=ROUND_HALF_UP)
     text = format(rounded, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    return sign + text
+    return (sign + text).replace(".", ",")
 
 
 def format_dynamics_value(value: Decimal, *, signed: bool = False) -> str:

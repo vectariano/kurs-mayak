@@ -208,9 +208,9 @@ async def test_main_menu_and_unknown_command(scenario, telegram_api):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("section,base,base_codes,quote_codes", [
-    ("rate", "USD", ["EUR", "RUB", "USD"], ["EUR", "RUB"]),
-    ("crypto", "BTC", ["BTC", "ETH"], ["EUR", "RUB", "USD"]),
-    ("crypto", "ETH", ["BTC", "ETH"], ["EUR", "RUB", "USD"]),
+    ("rate", "USD", ["EUR", "RUB", "USD"], ["EUR", "RUB", "USD"]),
+    ("crypto", "BTC", ["Bitcoin (BTC)", "Ethereum (ETH)"], ["EUR", "RUB", "USD"]),
+    ("crypto", "ETH", ["Bitcoin (BTC)", "Ethereum (ETH)"], ["EUR", "RUB", "USD"]),
 ])
 async def test_catalogue_shows_supported_bases_and_quotes(scenario, section, base, base_codes, quote_codes):
     await scenario.send("/start")
@@ -317,7 +317,7 @@ async def test_expired_quote_error_allows_retry_and_uses_updated_quote(scenario)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("section,base,quote,message,price", [
-    ("rate", "USD", "RUB", "Данные о курсе временно недоступны.", "95.5"),
+    ("rate", "USD", "RUB", "Данные о курсе временно недоступны.", "95,5"),
     ("crypto", "BTC", "USD", "Криптовалютные данные временно недоступны.", "100000"),
 ])
 async def test_unavailable_rate_can_be_retried_from_quote_screen(scenario, section, base, quote, message, price):
@@ -386,7 +386,7 @@ async def test_back_returns_through_result_amount_direction_rate_and_pair(scenar
 async def test_fiat_back_returns_to_quote_screen(scenario):
     await scenario.begin(kind="fiat")
     back = await scenario.click("n:back")
-    assert scenario.current.state == "rate" and "1 USD = 95.5 RUB" in rendered(back).text
+    assert scenario.current.state == "rate" and "1 USD = 95,5 RUB" in rendered(back).text
 
 
 @pytest.mark.asyncio

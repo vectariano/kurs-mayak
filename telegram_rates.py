@@ -29,7 +29,7 @@ def format_rate_value(price: Decimal) -> str:
     text = format(price if quantized == 0 else quantized, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    return text
+    return text.replace(".", ",")
 
 
 def _rate_keyboard(version: int, *, include_conversion: bool = False) -> InlineKeyboardMarkup:

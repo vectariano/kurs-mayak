@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from contracts import AssetPair, OutboxEvent, OutboxStatus, TriggerEvent
 from ports import Clock, DeliveryFailed, DeliveryRetry, DeliveryUncertain
@@ -76,7 +76,17 @@ class OutboxDeliveryWorker:
 
     async def run_forever(self) -> None:
         while True:
-            await self.step()
+            try:
+                await self.step()
+            except Exception:
+                logger.error(
+                    "",
+                    extra={
+                        "operation": "outbox.step",
+                        "correlation_id": str(uuid4()),
+                        "code": "InternalError",
+                    },
+                )
             await self._scheduler.tick()
 
     async def _deliver(self, row: OutboxEvent) -> None:
